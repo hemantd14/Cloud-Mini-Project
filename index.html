@@ -1,0 +1,2102 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cloud Auto-Scaling Simulator & Cost Analyzer</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            slate: {
+              850: '#172033',
+              950: '#0b1120',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.4);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.7);
+    }
+    @keyframes packetFlow {
+      0% { transform: translateX(-100%); opacity: 0.2; }
+      50% { opacity: 1; }
+      100% { transform: translateX(220%); opacity: 0.2; }
+    }
+    .animate-packet {
+      animation: packetFlow 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @keyframes vmPulseHighlight {
+      0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.55); }
+      70% { box-shadow: 0 0 0 8px rgba(37, 99, 235, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+    }
+    .vm-hit-flash {
+      animation: vmPulseHighlight 0.75s ease-out;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased transition-colors duration-200">
+
+  <!-- Toast Notification Container (replaces alert()) -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Bulk Paste Modal -->
+  <div id="bulk-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-lg w-full p-6">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-lg font-semibold flex items-center gap-2">
+          <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Bulk Import 24-Hour Traffic
+        </h3>
+        <button id="close-modal-btn" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <p class="text-sm text-slate-600 dark:text-slate-400 mb-3">
+        Paste up to 24 comma-separated, space-separated, or JSON array numbers representing hourly requests (00:00 to 23:00). Missing hours will pad with 0.
+      </p>
+      <textarea id="bulk-textarea" rows="4" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="[1200, 950, 800, 750, ...]"></textarea>
+      <div class="mt-4 flex justify-end gap-2">
+        <button id="cancel-bulk-btn" class="px-4 py-2 rounded-xl text-sm font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition">Cancel</button>
+        <button id="apply-bulk-btn" class="px-4 py-2 rounded-xl text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition">Apply Traffic Data</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Header -->
+  <header class="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-[1720px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-sm">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+            Cloud Auto-Scaling Simulator
+          </h1>
+          <p class="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
+            Dynamic Fleet Sizing, Utilization &amp; 24-Hour FinOps Cost Analyzer
+          </p>
+        </div>
+      </div>
+
+      <!-- Playback & Theme Controls -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <!-- Live Simulation Controls -->
+        <div class="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <button id="btn-play-sim" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition">
+            <svg id="icon-play" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/></svg>
+            <span id="label-play">Play 24h</span>
+          </button>
+          <button id="btn-full-sim" class="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition" title="Show Full 24 Hours Instantly">
+            Full 24h
+          </button>
+          <select id="sim-speed" aria-label="Simulation Speed" class="bg-transparent text-xs font-medium text-slate-600 dark:text-slate-300 px-2 py-1 focus:outline-none cursor-pointer">
+            <option value="600">1x</option>
+            <option value="300" selected>2x</option>
+            <option value="120">5x</option>
+          </select>
+        </div>
+
+        <!-- Reset Defaults -->
+        <button id="btn-reset-all" class="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 transition" title="Reset to Python script defaults">
+          <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          Reset
+        </button>
+
+        <!-- Dark Mode Toggle -->
+        <button id="theme-toggle" aria-label="Toggle Dark Mode" class="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition">
+          <svg id="theme-icon-dark" class="w-4 h-4 hidden dark:block" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
+          <svg id="theme-icon-light" class="w-4 h-4 block dark:hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="max-w-[1720px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+    <!-- Simulation Status Banner (Visible during active step-by-step playback) -->
+    <div id="sim-status-bar" class="hidden bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/80 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <span class="relative flex h-3 w-3">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-3 w-3 bg-blue-600"></span>
+        </span>
+        <span class="text-sm font-medium text-blue-900 dark:text-blue-200">
+          Simulating Timeline: <strong id="sim-current-hour-label" class="font-mono">00:00</strong>
+          <span class="text-blue-700/80 dark:text-blue-300/80 text-xs ml-2" id="sim-step-details"></span>
+        </span>
+      </div>
+      <div class="flex items-center gap-2 w-full sm:w-auto">
+        <div class="w-full sm:w-48 h-2 bg-blue-200 dark:bg-blue-900 rounded-full overflow-hidden">
+          <div id="sim-progress-bar" class="h-full bg-blue-600 transition-all duration-150" style="width: 100%"></div>
+        </div>
+        <span id="sim-progress-text" class="text-xs font-mono font-semibold text-blue-800 dark:text-blue-300">24/24h</span>
+      </div>
+    </div>
+
+    <!-- Top KPI Summary Cards -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+      <!-- KPI 1: Fixed VMs Used / Hour -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Fixed VMs / Hour</span>
+          <span class="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/></svg>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline gap-2">
+          <span id="kpi-fixed-vms" class="text-3xl font-bold tabular-nums text-slate-900 dark:text-white">15</span>
+          <span class="text-xs font-medium text-slate-500 dark:text-slate-400" id="kpi-fixed-mode-badge">Peak-provisioned</span>
+        </div>
+        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Auto-scaled avg: <strong id="kpi-avg-auto-vms" class="text-slate-700 dark:text-slate-200 tabular-nums">6.8</strong> VMs/hr
+        </p>
+      </div>
+
+      <!-- KPI 2: Total Fixed Cost -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Fixed Cost</span>
+          <span class="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline gap-2">
+          <span id="kpi-fixed-cost" class="text-3xl font-bold tabular-nums text-slate-900 dark:text-white">$28.80</span>
+          <span class="text-xs text-slate-500 dark:text-slate-400" id="kpi-hours-span">over 24h</span>
+        </div>
+        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Total VM-hours: <strong id="kpi-fixed-vm-hours" class="text-slate-700 dark:text-slate-200 tabular-nums">360</strong> hrs
+        </p>
+      </div>
+
+      <!-- KPI 3: Total Auto-Scaled Cost -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Auto-Scaled Cost</span>
+          <span class="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline gap-2">
+          <span id="kpi-auto-cost" class="text-3xl font-bold tabular-nums text-blue-600 dark:text-blue-400">$13.04</span>
+          <span class="text-xs text-slate-500 dark:text-slate-400">dynamic</span>
+        </div>
+        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Total VM-hours: <strong id="kpi-auto-vm-hours" class="text-slate-700 dark:text-slate-200 tabular-nums">163</strong> hrs
+        </p>
+      </div>
+
+      <!-- KPI 4: Total Savings -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Net Savings</span>
+          <span class="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline gap-2.5">
+          <span id="kpi-savings" class="text-3xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">$15.76</span>
+          <span id="kpi-savings-pct" class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 tabular-nums">
+            54.7%
+          </span>
+        </div>
+        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400" id="kpi-dropped-summary">
+          0 dropped requests (100% SLA)
+        </p>
+      </div>
+    </section>
+
+    <!-- Main Control & Visualization Grid -->
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+
+      <!-- Left Sidebar: Auto-Scaling Parameters & Traffic Feeding Controls (4 cols on xl) -->
+      <div class="xl:col-span-4 space-y-6">
+
+        <!-- Panel 1: Auto-Scaling Configuration -->
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-2">
+              <svg class="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+              Auto-Scaling Parameters
+            </h2>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">Policy Engine</span>
+          </div>
+
+          <div class="space-y-4">
+            <!-- Requests per VM / Hour -->
+            <div>
+              <div class="flex justify-between items-center mb-1.5">
+                <label for="input-req-per-vm" class="text-xs font-medium text-slate-700 dark:text-slate-300">Requests per VM / Hour</label>
+                <div class="flex items-center gap-1">
+                  <input type="number" id="input-req-per-vm" min="100" max="10000" step="50" value="1000"
+                    class="w-20 text-right font-mono text-xs font-semibold px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums" />
+                  <span class="text-xs text-slate-400">req</span>
+                </div>
+              </div>
+              <input type="range" id="slider-req-per-vm" min="100" max="5000" step="50" value="1000"
+                class="w-full accent-blue-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg" />
+            </div>
+
+            <!-- VM Price per Hour ($) -->
+            <div>
+              <div class="flex justify-between items-center mb-1.5">
+                <label for="input-vm-price" class="text-xs font-medium text-slate-700 dark:text-slate-300">VM Price per Hour ($)</label>
+                <div class="flex items-center gap-1">
+                  <span class="text-xs text-slate-400">$</span>
+                  <input type="number" id="input-vm-price" min="0.01" max="5.00" step="0.01" value="0.08"
+                    class="w-20 text-right font-mono text-xs font-semibold px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums" />
+                </div>
+              </div>
+              <input type="range" id="slider-vm-price" min="0.01" max="2.00" step="0.01" value="0.08"
+                class="w-full accent-blue-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg" />
+            </div>
+
+            <!-- Minimum VMs -->
+            <div>
+              <div class="flex justify-between items-center mb-1.5">
+                <label for="input-min-vms" class="text-xs font-medium text-slate-700 dark:text-slate-300">Minimum Active VMs</label>
+                <div class="flex items-center gap-1">
+                  <input type="number" id="input-min-vms" min="1" max="50" step="1" value="1"
+                    class="w-20 text-right font-mono text-xs font-semibold px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums" />
+                  <span class="text-xs text-slate-400">VMs</span>
+                </div>
+              </div>
+              <input type="range" id="slider-min-vms" min="1" max="20" step="1" value="1"
+                class="w-full accent-blue-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg" />
+            </div>
+
+            <!-- Optional Max VMs Cap -->
+            <div class="pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div class="flex items-center justify-between mb-2">
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="toggle-max-vms" class="rounded text-blue-600 focus:ring-blue-500 border-slate-300 dark:border-slate-700" />
+                  <span class="text-xs font-medium text-slate-700 dark:text-slate-300">Enable Max VMs Cap</span>
+                </label>
+                <span id="max-vms-status" class="text-[11px] font-mono text-slate-400">Unlimited</span>
+              </div>
+              <div id="max-vms-controls" class="hidden space-y-1.5 mt-2">
+                <div class="flex justify-between items-center">
+                  <span class="text-xs text-slate-500">Max Fleet Size</span>
+                  <input type="number" id="input-max-vms" min="1" max="100" step="1" value="12"
+                    class="w-20 text-right font-mono text-xs font-semibold px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 tabular-nums" />
+                </div>
+                <input type="range" id="slider-max-vms" min="1" max="30" step="1" value="12"
+                  class="w-full accent-rose-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg" />
+              </div>
+            </div>
+
+            <!-- Fixed Baseline Mode Toggle -->
+            <div class="pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-medium text-slate-700 dark:text-slate-300">Fixed Fleet Baseline</span>
+                <select id="fixed-baseline-mode" class="text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 focus:outline-none">
+                  <option value="peak" selected>Auto Peak (Max Needed)</option>
+                  <option value="manual">Manual Fixed VMs</option>
+                </select>
+              </div>
+              <div id="manual-fixed-controls" class="hidden flex items-center justify-between mt-2">
+                <span class="text-xs text-slate-500">Manual Fixed VMs</span>
+                <input type="number" id="input-manual-fixed" min="1" max="100" step="1" value="15"
+                  class="w-20 text-right font-mono text-xs font-semibold px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 tabular-nums" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: Traffic / Request Feeding Controls -->
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-2">
+              <svg class="w-4 h-4 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
+              Traffic Request Feeder
+            </h2>
+            <button id="open-bulk-modal-btn" class="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline">
+              Bulk Paste CSV
+            </button>
+          </div>
+
+          <!-- Traffic Presets -->
+          <div class="mb-4">
+            <span class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Workload Presets</span>
+            <div class="flex flex-wrap gap-1.5">
+              <button data-preset="default" class="preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white shadow-sm transition">
+                Default Daily
+              </button>
+              <button data-preset="flash_sale" class="preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                Flash Sale Spike
+              </button>
+              <button data-preset="business" class="preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                Business Hours
+              </button>
+              <button data-preset="batch" class="preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                Nightly Batch
+              </button>
+              <button data-preset="random" class="preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                Randomize
+              </button>
+            </div>
+          </div>
+
+          <!-- Quick Traffic Scale Multiplier -->
+          <div class="mb-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-slate-600 dark:text-slate-300">Quick Traffic Surge:</span>
+            <div class="flex items-center gap-1.5">
+              <button id="scale-down-btn" class="px-2 py-1 rounded-lg text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">-25%</button>
+              <button id="scale-up-btn" class="px-2 py-1 rounded-lg text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">+25%</button>
+              <button id="spike-inject-btn" class="px-2 py-1 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100">+Spike</button>
+            </div>
+          </div>
+
+          <!-- 24-Hour Compact Request Editor Grid -->
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Hourly Requests (00:00 – 23:00)</span>
+              <span class="text-[11px] text-slate-400">Edit directly</span>
+            </div>
+            <div id="hourly-inputs-grid" class="grid grid-cols-3 sm:grid-cols-4 xl:grid-cols-3 2xl:grid-cols-4 gap-2 max-h-[340px] overflow-y-auto pr-1">
+              <!-- Populated dynamically via JavaScript -->
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Main Area: Live Load Balancer Routing & Interactive Charts (8 cols on xl) -->
+      <div class="xl:col-span-8 space-y-6">
+
+        <!-- Live Load Balancer & VM Instance Routing Visualizer -->
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <!-- Header & Strategy Controls -->
+          <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-blue-600/10 text-blue-600 dark:text-blue-400">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
+                </span>
+                <h3 class="text-base font-bold text-slate-900 dark:text-white">Live Load Balancer &amp; VM Instance Routing</h3>
+              </div>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Inspect exact per-VM request distribution across active cloud instances for any hour
+              </p>
+            </div>
+
+            <!-- Routing Strategy & Fleet View Controls -->
+            <div class="flex flex-wrap items-center gap-2.5">
+              <div class="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                <label for="lb-strategy-select" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Algorithm:</label>
+                <select id="lb-strategy-select" class="bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer pr-1">
+                  <option value="round_robin" selected>Round-Robin (Even Split)</option>
+                  <option value="bin_packing">Sequential Fill (Bin-Packing)</option>
+                </select>
+              </div>
+
+              <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700" title="Show idle/standby nodes up to the Fixed Baseline count">
+                <input type="checkbox" id="toggle-standby-vms" checked class="rounded text-blue-600 focus:ring-blue-500" />
+                Show Idle Fleet
+              </label>
+            </div>
+          </div>
+
+          <!-- Hour Scrubber Bar -->
+          <div class="mt-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <button id="lb-prev-hour" class="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition" title="Previous Hour">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+              </button>
+              <select id="lb-hour-select" aria-label="Select Hour to Inspect" class="min-w-[168px] font-mono text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-blue-600 dark:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer">
+                <!-- Populated dynamically -->
+              </select>
+              <button id="lb-next-hour" class="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition" title="Next Hour">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+
+            <div class="flex-1 min-w-[180px] flex items-center gap-3">
+              <input type="range" id="lb-hour-slider" min="0" max="23" step="1" value="18" class="w-full accent-blue-600 cursor-pointer h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg" />
+            </div>
+
+            <div id="lb-hour-summary-pill" class="text-xs font-mono text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+              14,200 reqs &rarr; 15 Active VMs
+            </div>
+          </div>
+
+          <!-- Two-Column Inner Split on Desktop (1920x1080): Gateway + Trace on Left (5 cols), VM Grid on Right (7 cols) -->
+          <div class="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+
+            <!-- Left Column (5 cols): Ingress Load Balancer Gateway + Live Dispatch Trace -->
+            <div class="lg:col-span-5 flex flex-col gap-3">
+              <!-- Gateway Node -->
+              <div class="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-gradient-to-r from-blue-50/90 to-indigo-50/70 dark:from-blue-950/40 dark:to-indigo-950/30 p-4 flex flex-col justify-between">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="relative flex h-2.5 w-2.5">
+                      <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                    </span>
+                    <span class="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-200">Ingress Load Balancer</span>
+                  </div>
+                  <span id="lb-active-badge" class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md bg-blue-600 text-white whitespace-nowrap">
+                    15 Active / 15 Total
+                  </span>
+                </div>
+
+                <div class="my-3 flex items-center justify-between text-xs font-mono">
+                  <div>
+                    <span class="text-slate-500 dark:text-slate-400 block text-[10px] uppercase">Hour Traffic</span>
+                    <strong id="lb-total-reqs" class="text-sm text-slate-900 dark:text-white tabular-nums">14,200 reqs</strong>
+                  </div>
+                  <div class="text-right">
+                    <span class="text-slate-500 dark:text-slate-400 block text-[10px] uppercase">Cluster Capacity</span>
+                    <strong id="lb-total-cap" class="text-sm text-slate-900 dark:text-white tabular-nums">15,000 reqs</strong>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-2 pt-2.5 border-t border-blue-200/60 dark:border-blue-800/50">
+                  <button id="btn-send-test-req" class="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white shadow-sm transition">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                    Send Test Request
+                  </button>
+                  <button id="btn-burst-test-req" class="px-3 py-2 rounded-lg text-xs font-mono font-semibold bg-white dark:bg-slate-800 border border-blue-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-700 text-blue-700 dark:text-blue-300 transition whitespace-nowrap" title="Dispatch 100 test requests">
+                    +100 Burst
+                  </button>
+                </div>
+              </div>
+
+              <!-- Live Request Packet Trace Log -->
+              <div class="flex-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-200 p-3.5 flex flex-col justify-between font-mono text-[11px] min-h-[160px]">
+                <div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
+                  <span class="text-slate-400 font-semibold flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    LIVE ROUTING DISPATCH TRACE
+                  </span>
+                  <button id="btn-clear-trace" class="text-[10px] text-slate-400 hover:text-white transition">Clear</button>
+                </div>
+                <div id="lb-trace-log" class="space-y-1.5 max-h-[180px] overflow-y-auto pr-1 leading-relaxed flex-1">
+                  <!-- Populated dynamically -->
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column (7 cols): Individual VM Instance Cards Grid -->
+            <div class="lg:col-span-7 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3.5 flex flex-col">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Compute Cluster Instance Map (<span id="lb-grid-count-label">15 Active Nodes</span>)
+                </span>
+                <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span> &lt;75%</span>
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-500"></span> 75–94%</span>
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span> &ge;95%</span>
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-400"></span> Standby</span>
+                </div>
+              </div>
+
+              <div id="vm-nodes-grid" class="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-4 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+                <!-- Individual VM-01, VM-02... cards rendered here -->
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- Dual Charts Row (Side-by-side on 2xl / 1920x1080p, stacked cleanly on smaller screens) -->
+        <div class="grid grid-cols-1 2xl:grid-cols-2 gap-6">
+
+          <!-- Chart 1: VMs Needed Per Hour + Traffic Overlay -->
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 class="text-base font-bold text-slate-900 dark:text-white">VMs Needed Per Hour &amp; Request Load</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Fixed Baseline Fleet vs. Dynamic Auto-Scaled VMs</p>
+              </div>
+              <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl">
+                <input type="checkbox" id="toggle-traffic-bars" checked class="rounded text-blue-600 focus:ring-blue-500" />
+                Show Request Bars
+              </label>
+            </div>
+            <div class="relative h-[300px] w-full">
+              <canvas id="vmsChart"></canvas>
+            </div>
+          </div>
+
+          <!-- Chart 2: Cumulative Cost Over 24 Hours ($) -->
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 class="text-base font-bold text-slate-900 dark:text-white">Cumulative Cost Over 24 Hours ($)</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Running spend divergence: Fixed vs. Auto-Scaled</p>
+              </div>
+              <div class="flex items-center gap-3 text-xs font-mono">
+                <span class="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                  <span class="w-3 h-0.5 bg-rose-500 inline-block border-t border-dashed"></span> Fixed
+                </span>
+                <span class="flex items-center gap-1.5 text-blue-600 dark:text-blue-400">
+                  <span class="w-3 h-0.5 bg-blue-600 inline-block"></span> Auto-Scaled
+                </span>
+              </div>
+            </div>
+            <div class="relative h-[300px] w-full">
+              <canvas id="costChart"></canvas>
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+    </div>
+
+    <!-- Bottom Section: Hourly Breakdown Report & Export -->
+    <section class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+      <div class="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            Hourly Telemetry &amp; FinOps Report (00:00 – 23:00)
+          </h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Click column headers to sort &bull; Export hourly billing ledger as CSV or JSON summary
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btn-copy-summary" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition">
+            <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/></svg>
+            Copy JSON / Summary
+          </button>
+          <button id="btn-download-csv" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+            Download CSV Report
+          </button>
+        </div>
+      </div>
+
+      <!-- Responsive Table Wrapper -->
+      <div class="overflow-x-auto max-h-[520px]">
+        <table class="w-full text-left border-collapse">
+          <thead class="sticky top-0 z-10 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <tr>
+              <th data-sort="hour" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 select-none">Hour <span class="sort-indicator">↑</span></th>
+              <th data-sort="requests" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Requests <span class="sort-indicator"></span></th>
+              <th data-sort="autoVMs" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Auto VMs <span class="sort-indicator"></span></th>
+              <th class="px-4 py-3 select-none">VM Routing Distribution</th>
+              <th data-sort="fixedVMs" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Fixed VMs <span class="sort-indicator"></span></th>
+              <th data-sort="utilization" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Utilization <span class="sort-indicator"></span></th>
+              <th data-sort="hourlyAutoCost" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Auto Cost/hr <span class="sort-indicator"></span></th>
+              <th data-sort="hourlyFixedCost" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Fixed Cost/hr <span class="sort-indicator"></span></th>
+              <th data-sort="hourlySavings" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Savings/hr <span class="sort-indicator"></span></th>
+              <th data-sort="cumAutoCost" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Cum. Auto ($) <span class="sort-indicator"></span></th>
+              <th data-sort="cumFixedCost" class="sort-header cursor-pointer hover:text-blue-600 px-4 py-3 text-right select-none">Cum. Fixed ($) <span class="sort-indicator"></span></th>
+            </tr>
+          </thead>
+          <tbody id="report-table-body" class="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs font-mono tabular-nums">
+            <!-- Populated via JavaScript -->
+          </tbody>
+          <tfoot id="report-table-foot" class="sticky bottom-0 bg-slate-50 dark:bg-slate-850 border-t-2 border-slate-300 dark:border-slate-700 text-xs font-mono font-bold tabular-nums">
+            <!-- Summary Totals Row -->
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    // =========================================================================
+    // 1. DEFAULT DATA & PRESETS (Converted from Python Simulation Script)
+    // =========================================================================
+    const DEFAULT_HOURLY_REQUESTS = [
+      1200, 950, 800, 750, 900, 1600,
+      3200, 5400, 7800, 9200, 8900, 9600,
+      10400, 9800, 8700, 9100, 11200, 13500,
+      14200, 12100, 9400, 6500, 4100, 2200
+    ];
+
+    const TRAFFIC_PRESETS = {
+      default: [...DEFAULT_HOURLY_REQUESTS],
+      flash_sale: [
+        900, 800, 700, 650, 800, 1100,
+        1800, 2900, 4500, 18500, 24000, 21500,
+        14000, 9200, 7600, 6800, 7200, 8100,
+        19800, 22400, 13200, 6100, 3200, 1500
+      ],
+      business: [
+        400, 350, 300, 300, 450, 1200,
+        3500, 6800, 9500, 11200, 11800, 11400,
+        10200, 11500, 11900, 11100, 9800, 6200,
+        2800, 1400, 900, 650, 500, 420
+      ],
+      batch: [
+        11500, 14800, 15200, 13900, 9800, 4200,
+        1500, 1200, 1400, 1600, 1500, 1700,
+        1800, 1600, 1500, 1400, 1600, 1900,
+        2100, 2400, 3100, 5400, 8900, 10800
+      ]
+    };
+
+    // =========================================================================
+    // 2. APPLICATION STATE
+    // =========================================================================
+    const state = {
+      requestsPerVm: 1000,
+      vmPricePerHour: 0.08,
+      minVms: 1,
+      enableMaxVms: false,
+      maxVms: 12,
+      fixedBaselineMode: 'peak', // 'peak' or 'manual'
+      manualFixedVms: 15,
+      hourlyRequests: [...DEFAULT_HOURLY_REQUESTS],
+      showTrafficBars: true,
+      // Playback state (24 means full 24 hours shown; 1..24 during playback)
+      visibleHours: 24,
+      isPlaying: false,
+      playTimer: null,
+      // Table sorting
+      sortColumn: 'hour',
+      sortAsc: true,
+      // Load Balancer & VM Routing Visualizer state
+      selectedInspectHour: 18, // Default to peak hour 18:00 (14,200 reqs)
+      lbStrategy: 'round_robin', // 'round_robin' | 'bin_packing'
+      showStandbyVms: true,
+      rrPointer: 0,
+      testPacketCounter: 1001,
+      traceLogs: [],
+      // Computed simulation dataset
+      simulationRows: [],
+      summary: {}
+    };
+
+    // Chart instances
+    let vmsChart = null;
+    let costChart = null;
+
+    // =========================================================================
+    // 3. CORE SIMULATION ENGINE & LOAD BALANCER ROUTING ALLOCATOR
+    // =========================================================================
+    function formatHour(h) {
+      return `${String(h).padStart(2, '0')}:00`;
+    }
+
+    function formatVmId(index) {
+      return `VM-${String(index + 1).padStart(2, '0')}`;
+    }
+
+    /**
+     * Computes exact per-VM request allocation for a given hour based on
+     * active VM count, VM capacity, and chosen routing strategy.
+     */
+    function computeVmAllocation(requests, activeVmCount, capacityPerVm, strategy) {
+      const allocation = new Array(activeVmCount).fill(0);
+      const maxClusterCapacity = activeVmCount * capacityPerVm;
+      const routableRequests = Math.min(requests, maxClusterCapacity);
+      const droppedRequests = Math.max(0, requests - maxClusterCapacity);
+
+      if (activeVmCount <= 0 || routableRequests <= 0) {
+        return { allocation, droppedRequests };
+      }
+
+      if (strategy === 'bin_packing') {
+        // Sequential fill: fill VM-01 up to capacityPerVm before spilling to VM-02
+        let remaining = routableRequests;
+        for (let i = 0; i < activeVmCount && remaining > 0; i++) {
+          const assigned = Math.min(capacityPerVm, remaining);
+          allocation[i] = assigned;
+          remaining -= assigned;
+        }
+      } else {
+        // Round-Robin (Even Split): distribute evenly across all active VMs
+        const baseShare = Math.floor(routableRequests / activeVmCount);
+        const remainder = routableRequests % activeVmCount;
+        for (let i = 0; i < activeVmCount; i++) {
+          allocation[i] = Math.min(capacityPerVm, baseShare + (i < remainder ? 1 : 0));
+        }
+      }
+
+      return { allocation, droppedRequests };
+    }
+
+    /**
+     * Formats a concise human-readable routing summary string for the report table.
+     */
+    function summarizeVmRouting(allocation, strategy) {
+      const count = allocation.length;
+      if (count === 0) return 'No active VMs';
+
+      if (strategy === 'bin_packing') {
+        const activeUsed = allocation.filter((v) => v > 0);
+        if (activeUsed.length === 0) return `${count} VMs @ 0 req`;
+        const firstLoad = activeUsed[0];
+        const lastLoad = activeUsed[activeUsed.length - 1];
+        if (activeUsed.length === 1) {
+          return `VM-01 @ ${firstLoad.toLocaleString()} req`;
+        }
+        if (firstLoad === lastLoad) {
+          return `VM-01..${formatVmId(activeUsed.length - 1)} @ ${firstLoad.toLocaleString()} req`;
+        }
+        return `${activeUsed.length - 1} full @ ${firstLoad.toLocaleString()} + ${formatVmId(activeUsed.length - 1)} @ ${lastLoad.toLocaleString()}`;
+      } else {
+        const minLoad = Math.min(...allocation);
+        const maxLoad = Math.max(...allocation);
+        if (minLoad === maxLoad) {
+          return `VM-01..${formatVmId(count - 1)} @ ${minLoad.toLocaleString()} req/VM`;
+        }
+        return `VM-01..${formatVmId(count - 1)} @ ~${minLoad.toLocaleString()}–${maxLoad.toLocaleString()} req/VM`;
+      }
+    }
+
+    function runSimulation() {
+      const {
+        requestsPerVm,
+        vmPricePerHour,
+        minVms,
+        enableMaxVms,
+        maxVms,
+        fixedBaselineMode,
+        manualFixedVms,
+        hourlyRequests,
+        visibleHours,
+        lbStrategy
+      } = state;
+
+      // Step 1: Compute auto-scaled VMs required for each hour (0 to 23)
+      const autoVms = hourlyRequests.map((req) => {
+        // Math.ceil(req / requestsPerVm) clamped with minVms
+        let needed = Math.ceil(req / Math.max(1, requestsPerVm));
+        needed = Math.max(minVms, needed);
+        if (enableMaxVms) {
+          needed = Math.min(maxVms, needed);
+        }
+        return needed;
+      });
+
+      // Step 2: Fixed VMs = max(auto_vms) across the 24-hour horizon (or manual override)
+      const peakAutoVms = Math.max(...autoVms);
+      const fixedVmCount = fixedBaselineMode === 'peak'
+        ? peakAutoVms
+        : Math.max(1, manualFixedVms);
+
+      // Step 3: Compute hourly metrics and cumulative running costs
+      let cumulativeAutoCost = 0;
+      let cumulativeFixedCost = 0;
+      let totalRequests = 0;
+      let totalDroppedRequests = 0;
+      let totalAutoVmHours = 0;
+      let totalFixedVmHours = 0;
+
+      const rows = [];
+      const activeCount = Math.max(1, Math.min(24, visibleHours));
+
+      for (let h = 0; h < activeCount; h++) {
+        const req = hourlyRequests[h];
+        const aVms = autoVms[h];
+        const fVms = fixedVmCount;
+
+        const capacity = aVms * requestsPerVm;
+        const { allocation, droppedRequests } = computeVmAllocation(req, aVms, requestsPerVm, lbStrategy);
+        const servedRequests = Math.min(req, capacity);
+        const utilization = capacity > 0 ? (req / capacity) * 100 : 0;
+        const routingSummary = summarizeVmRouting(allocation, lbStrategy);
+
+        const hourlyAutoCost = aVms * vmPricePerHour;
+        const hourlyFixedCost = fVms * vmPricePerHour;
+        const hourlySavings = hourlyFixedCost - hourlyAutoCost;
+
+        cumulativeAutoCost += hourlyAutoCost;
+        cumulativeFixedCost += hourlyFixedCost;
+
+        totalRequests += req;
+        totalDroppedRequests += droppedRequests;
+        totalAutoVmHours += aVms;
+        totalFixedVmHours += fVms;
+
+        rows.push({
+          hour: h,
+          hourLabel: formatHour(h),
+          requests: req,
+          autoVMs: aVms,
+          fixedVMs: fVms,
+          capacity,
+          allocation,
+          routingSummary,
+          servedRequests,
+          droppedRequests,
+          utilization,
+          hourlyAutoCost,
+          hourlyFixedCost,
+          hourlySavings,
+          cumAutoCost: cumulativeAutoCost,
+          cumFixedCost: cumulativeFixedCost
+        });
+      }
+
+      const totalSavings = cumulativeFixedCost - cumulativeAutoCost;
+      const savingsPct = cumulativeFixedCost > 0
+        ? (totalSavings / cumulativeFixedCost) * 100
+        : 0;
+
+      state.simulationRows = rows;
+      state.summary = {
+        fixedVmCount,
+        avgAutoVms: totalAutoVmHours / activeCount,
+        totalAutoCost: cumulativeAutoCost,
+        totalFixedCost: cumulativeFixedCost,
+        totalSavings,
+        savingsPct,
+        totalRequests,
+        totalDroppedRequests,
+        totalAutoVmHours,
+        totalFixedVmHours,
+        activeHours: activeCount
+      };
+    }
+
+    // =========================================================================
+    // 4. UI RENDERING & UPDATES
+    // =========================================================================
+    function updateKPIs() {
+      const s = state.summary;
+
+      document.getElementById('kpi-fixed-vms').textContent = s.fixedVmCount;
+      document.getElementById('kpi-fixed-mode-badge').textContent =
+        state.fixedBaselineMode === 'peak' ? 'Peak-provisioned' : 'Manual fixed';
+      document.getElementById('kpi-avg-auto-vms').textContent = s.avgAutoVms.toFixed(1);
+
+      document.getElementById('kpi-fixed-cost').textContent = `$${s.totalFixedCost.toFixed(2)}`;
+      document.getElementById('kpi-hours-span').textContent = `over ${s.activeHours}h`;
+      document.getElementById('kpi-fixed-vm-hours').textContent = s.totalFixedVmHours;
+
+      document.getElementById('kpi-auto-cost').textContent = `$${s.totalAutoCost.toFixed(2)}`;
+      document.getElementById('kpi-auto-vm-hours').textContent = s.totalAutoVmHours;
+
+      const savingsEl = document.getElementById('kpi-savings');
+      const pctEl = document.getElementById('kpi-savings-pct');
+      const sign = s.totalSavings < 0 ? '-' : '';
+      savingsEl.textContent = `${sign}$${Math.abs(s.totalSavings).toFixed(2)}`;
+      pctEl.textContent = `${s.savingsPct.toFixed(1)}%`;
+
+      if (s.totalSavings >= 0) {
+        savingsEl.className = 'text-3xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400';
+        pctEl.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 tabular-nums';
+      } else {
+        savingsEl.className = 'text-3xl font-bold tabular-nums text-rose-600 dark:text-rose-400';
+        pctEl.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 tabular-nums';
+      }
+
+      const droppedEl = document.getElementById('kpi-dropped-summary');
+      if (s.totalDroppedRequests > 0) {
+        const sla = (((s.totalRequests - s.totalDroppedRequests) / Math.max(1, s.totalRequests)) * 100).toFixed(1);
+        droppedEl.innerHTML = `<span class="text-rose-600 dark:text-rose-400 font-semibold">${s.totalDroppedRequests.toLocaleString()} throttled reqs (${sla}% SLA)</span>`;
+      } else {
+        droppedEl.textContent = '0 dropped requests (100% SLA)';
+      }
+    }
+
+    function renderHourlyInputsGrid() {
+      const container = document.getElementById('hourly-inputs-grid');
+      container.innerHTML = '';
+
+      state.hourlyRequests.forEach((val, h) => {
+        const isCurrentSimHour = state.isPlaying && h === state.visibleHours - 1;
+        const wrapper = document.createElement('div');
+        wrapper.className = `flex flex-col rounded-xl border p-2 transition ${
+          isCurrentSimHour
+            ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/50 ring-1 ring-blue-500'
+            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850'
+        }`;
+
+        wrapper.innerHTML = `
+          <label for="req-hour-${h}" class="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex justify-between">
+            <span>${formatHour(h)}</span>
+            <span class="text-blue-600 dark:text-blue-400">${Math.max(state.minVms, Math.ceil(val / state.requestsPerVm))}v</span>
+          </label>
+          <input
+            type="number"
+            id="req-hour-${h}"
+            data-hour="${h}"
+            min="0"
+            step="100"
+            value="${val}"
+            class="hourly-req-input w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-1.5 py-1 text-xs font-mono font-medium text-right focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
+          />
+        `;
+        container.appendChild(wrapper);
+      });
+
+      // Attach listeners
+      document.querySelectorAll('.hourly-req-input').forEach((input) => {
+        input.addEventListener('change', (e) => {
+          const hour = parseInt(e.target.dataset.hour, 10);
+          const parsed = Math.max(0, parseInt(e.target.value, 10) || 0);
+          state.hourlyRequests[hour] = parsed;
+          e.target.value = parsed;
+          state.selectedInspectHour = hour;
+          clearActivePresetHighlight();
+          refreshAll(false);
+        });
+      });
+    }
+
+    // =========================================================================
+    // 4B. LIVE LOAD BALANCER & VM INSTANCE ROUTING VISUALIZER RENDERER
+    // =========================================================================
+    function syncHourSelectorOptions() {
+      const select = document.getElementById('lb-hour-select');
+      const slider = document.getElementById('lb-hour-slider');
+      const maxHourIdx = Math.max(0, state.simulationRows.length - 1);
+
+      if (state.selectedInspectHour > maxHourIdx) {
+        state.selectedInspectHour = maxHourIdx;
+      }
+
+      slider.max = maxHourIdx;
+      slider.value = state.selectedInspectHour;
+
+      select.innerHTML = state.simulationRows
+        .map(
+          (r) =>
+            `<option value="${r.hour}" ${r.hour === state.selectedInspectHour ? 'selected' : ''}>${r.hourLabel} (${r.requests.toLocaleString()} req)</option>`
+        )
+        .join('');
+    }
+
+    function renderTraceLog() {
+      const logContainer = document.getElementById('lb-trace-log');
+      if (state.traceLogs.length === 0) {
+        const row = state.simulationRows[state.selectedInspectHour];
+        if (!row) return;
+        const sampleLines = row.allocation.slice(0, 4).map((load, idx) => {
+          const util = Math.min(100, Math.round((load / Math.max(1, state.requestsPerVm)) * 100));
+          return `<div class="text-slate-400 truncate"><span class="text-blue-400">[${row.hourLabel}]</span> LB &rarr; <span class="text-emerald-400 font-semibold">${formatVmId(idx)}</span> assigned <span class="text-white">${load.toLocaleString()}</span>/${state.requestsPerVm.toLocaleString()} reqs (${util}% load)</div>`;
+        });
+        if (row.droppedRequests > 0) {
+          sampleLines.unshift(
+            `<div class="text-rose-400 truncate">[${row.hourLabel}] WARN: ${row.droppedRequests.toLocaleString()} reqs throttled (Max VMs cap reached)</div>`
+          );
+        }
+        logContainer.innerHTML = sampleLines.join('');
+        return;
+      }
+
+      logContainer.innerHTML = state.traceLogs
+        .map((entry) => {
+          if (entry.throttled) {
+            return `<div class="text-rose-400 truncate"><span class="text-slate-500">${entry.time}</span> <span class="font-bold">${entry.reqId}</span> &rarr; <span class="bg-rose-950 px-1 rounded">503 THROTTLED</span> (Cluster at 100% cap)</div>`;
+          }
+          return `<div class="text-slate-300 truncate"><span class="text-slate-500">${entry.time}</span> <span class="text-indigo-400 font-semibold">${entry.reqId}</span> &rarr; <span class="text-emerald-400 font-bold">${entry.vmId}</span> <span class="text-slate-400">(Load: ${entry.load}/${state.requestsPerVm} &bull; ${entry.util}%)</span></div>`;
+        })
+        .join('');
+    }
+
+    function renderLoadBalancerVisualizer(highlightedVmIndices = []) {
+      syncHourSelectorOptions();
+      const row = state.simulationRows[state.selectedInspectHour] || state.simulationRows[0];
+      if (!row) return;
+
+      const capacityPerVm = Math.max(1, state.requestsPerVm);
+      const activeCount = row.autoVMs;
+      const totalClusterNodes = state.showStandbyVms
+        ? Math.max(activeCount, row.fixedVMs)
+        : activeCount;
+
+      // Update header summary pills & gateway stats
+      document.getElementById('lb-hour-summary-pill').innerHTML =
+        `${row.requests.toLocaleString()} reqs &rarr; <strong class="text-blue-600 dark:text-blue-400">${activeCount} Active VM${activeCount > 1 ? 's' : ''}</strong>`;
+      document.getElementById('lb-active-badge').textContent = `${activeCount} Active / ${totalClusterNodes} Total`;
+      document.getElementById('lb-total-reqs').textContent = `${row.requests.toLocaleString()} reqs`;
+      document.getElementById('lb-total-cap').textContent = `${row.capacity.toLocaleString()} reqs`;
+
+      const standbyCount = Math.max(0, totalClusterNodes - activeCount);
+      document.getElementById('lb-grid-count-label').textContent =
+        standbyCount > 0
+          ? `${activeCount} Active, ${standbyCount} Standby Idle`
+          : `${activeCount} Active Nodes`;
+
+      const grid = document.getElementById('vm-nodes-grid');
+      const cardsHtml = [];
+
+      for (let i = 0; i < totalClusterNodes; i++) {
+        const vmId = formatVmId(i);
+        const isActive = i < activeCount;
+        const assignedReqs = isActive ? (row.allocation[i] || 0) : 0;
+        const utilPct = isActive ? Math.min(100, (assignedReqs / capacityPerVm) * 100) : 0;
+        const isFlashed = highlightedVmIndices.includes(i);
+
+        if (!isActive) {
+          // Standby / Scaled-down node card
+          cardsHtml.push(`
+            <div class="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-2.5 opacity-65 flex flex-col justify-between">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="font-mono text-xs font-bold text-slate-400 dark:text-slate-500">${vmId}</span>
+                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400">IDLE</span>
+              </div>
+              <div class="text-[11px] font-mono text-slate-400 dark:text-slate-500 tabular-nums">
+                0 / ${capacityPerVm.toLocaleString()}
+              </div>
+              <div class="mt-2 w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div class="h-full bg-slate-400" style="width: 0%"></div>
+              </div>
+            </div>
+          `);
+          continue;
+        }
+
+        // Active VM card styling by utilization threshold
+        let barColor = 'bg-emerald-500';
+        let badgeClass = 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300';
+        let borderClass = 'border-slate-200 dark:border-slate-800';
+
+        if (utilPct >= 95) {
+          barColor = 'bg-rose-500';
+          badgeClass = 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300';
+          borderClass = 'border-rose-300/80 dark:border-rose-900/80';
+        } else if (utilPct >= 75) {
+          barColor = 'bg-amber-500';
+          badgeClass = 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300';
+          borderClass = 'border-amber-300/80 dark:border-amber-900/80';
+        }
+
+        const hasTraffic = assignedReqs > 0;
+
+        cardsHtml.push(`
+          <div data-vm-idx="${i}" class="vm-node-card cursor-pointer rounded-xl border ${borderClass} bg-white dark:bg-slate-850 p-2.5 shadow-xs hover:border-blue-400 dark:hover:border-blue-600 transition-all ${isFlashed ? 'vm-hit-flash ring-2 ring-blue-500' : ''}" title="Click to inspect ${vmId}">
+            <div class="flex items-center justify-between mb-1">
+              <div class="flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full ${hasTraffic ? 'bg-emerald-500' : 'bg-blue-400'}"></span>
+                <span class="font-mono text-xs font-bold text-slate-800 dark:text-slate-100">${vmId}</span>
+              </div>
+              <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded ${badgeClass} tabular-nums">
+                ${utilPct.toFixed(0)}%
+              </span>
+            </div>
+
+            <!-- Live LB -> VM Packet Flow Track -->
+            <div class="my-1.5 flex items-center gap-1 text-[9px] font-mono text-slate-400">
+              <span>LB</span>
+              <div class="flex-1 h-1 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden relative">
+                ${hasTraffic ? `<div class="w-1/3 h-full bg-blue-500 rounded-full animate-packet" style="animation-delay: ${(i % 5) * 0.22}s"></div>` : ''}
+              </div>
+              <span class="text-blue-600 dark:text-blue-400 font-semibold">${hasTraffic ? 'RX' : '0'}</span>
+            </div>
+
+            <div class="flex items-baseline justify-between text-[11px] font-mono tabular-nums">
+              <span class="font-semibold text-slate-800 dark:text-slate-200">${assignedReqs.toLocaleString()}</span>
+              <span class="text-slate-400 text-[10px]">/ ${capacityPerVm.toLocaleString()}</span>
+            </div>
+
+            <div class="mt-1.5 w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div class="h-full ${barColor} transition-all duration-300" style="width: ${utilPct.toFixed(1)}%"></div>
+            </div>
+          </div>
+        `);
+      }
+
+      grid.innerHTML = cardsHtml.join('');
+      renderTraceLog();
+    }
+
+    /**
+     * Simulates sending `count` live incoming requests through the Load Balancer
+     * for the currently inspected hour and updates the target VMs in real time.
+     */
+    function dispatchLiveTestRequests(count = 1) {
+      const h = state.selectedInspectHour;
+      const currentRow = state.simulationRows[h];
+      if (!currentRow) return;
+
+      const capacityPerVm = Math.max(1, state.requestsPerVm);
+      const flashedIndices = new Set();
+      const nowStr = formatHour(h);
+
+      for (let step = 0; step < count; step++) {
+        const reqId = `REQ-${state.testPacketCounter++}`;
+        const prevReqs = state.hourlyRequests[h];
+        const nextReqs = prevReqs + 1;
+
+        // Determine target VM before updating state
+        let neededAfter = Math.max(state.minVms, Math.ceil(nextReqs / capacityPerVm));
+        if (state.enableMaxVms) {
+          neededAfter = Math.min(state.maxVms, neededAfter);
+        }
+
+        const maxCap = neededAfter * capacityPerVm;
+        if (nextReqs > maxCap) {
+          // Throttled by maxVMs cap
+          state.hourlyRequests[h] = nextReqs;
+          if (step < 5 || step === count - 1) {
+            state.traceLogs.unshift({
+              time: nowStr,
+              reqId,
+              throttled: true
+            });
+          }
+          continue;
+        }
+
+        // Compute pre-request allocation to pick exact destination VM
+        const { allocation } = computeVmAllocation(prevReqs, neededAfter, capacityPerVm, state.lbStrategy);
+        let targetIdx = 0;
+
+        if (state.lbStrategy === 'bin_packing') {
+          // First VM with free capacity
+          targetIdx = allocation.findIndex((load) => load < capacityPerVm);
+          if (targetIdx === -1) targetIdx = neededAfter - 1;
+        } else {
+          // Round-Robin: pick VM with lowest current load (breaking ties via rrPointer)
+          let minLoad = Infinity;
+          for (let offset = 0; offset < neededAfter; offset++) {
+            const idx = (state.rrPointer + offset) % neededAfter;
+            if (allocation[idx] < minLoad) {
+              minLoad = allocation[idx];
+              targetIdx = idx;
+            }
+          }
+          state.rrPointer = (targetIdx + 1) % neededAfter;
+        }
+
+        state.hourlyRequests[h] = nextReqs;
+        flashedIndices.add(targetIdx);
+
+        const newVmLoad = (allocation[targetIdx] || 0) + 1;
+        const utilPct = Math.min(100, Math.round((newVmLoad / capacityPerVm) * 100));
+
+        if (step < 5 || step === count - 1) {
+          state.traceLogs.unshift({
+            time: nowStr,
+            reqId,
+            vmId: formatVmId(targetIdx),
+            load: newVmLoad.toLocaleString(),
+            util: utilPct,
+            throttled: false
+          });
+        }
+      }
+
+      if (state.traceLogs.length > 25) {
+        state.traceLogs = state.traceLogs.slice(0, 25);
+      }
+
+      // Sync hourly input box value
+      const hourInput = document.getElementById(`req-hour-${h}`);
+      if (hourInput) {
+        hourInput.value = state.hourlyRequests[h];
+      }
+
+      clearActivePresetHighlight();
+      runSimulation();
+      updateKPIs();
+      renderCharts();
+      renderReportTable();
+      renderLoadBalancerVisualizer(Array.from(flashedIndices));
+
+      // Update tiny badge in input grid
+      const label = document.querySelector(`label[for="req-hour-${h}"] span:last-child`);
+      if (label) {
+        let needed = Math.max(state.minVms, Math.ceil(state.hourlyRequests[h] / state.requestsPerVm));
+        if (state.enableMaxVms) needed = Math.min(state.maxVms, needed);
+        label.textContent = `${needed}v`;
+      }
+    }
+
+    // =========================================================================
+    // 4C. CHART.JS VISUALIZATIONS (VMs Needed & Cumulative Cost)
+    // =========================================================================
+    function renderCharts() {
+      const isDark = document.documentElement.classList.contains('dark');
+      const gridColor = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(148, 163, 184, 0.2)';
+      const tickColor = isDark ? '#94a3b8' : '#64748b';
+
+      const labels = Array.from({ length: 24 }, (_, i) => formatHour(i));
+      const rows = state.simulationRows;
+
+      // Pad arrays with null for unsimulated future hours during playback
+      const autoVmsData = labels.map((_, i) => (rows[i] ? rows[i].autoVMs : null));
+      const fixedVmsData = labels.map((_, i) => (rows[i] ? rows[i].fixedVMs : null));
+      const requestsData = labels.map((_, i) => (rows[i] ? rows[i].requests : null));
+
+      const autoCostData = labels.map((_, i) => (rows[i] ? Number(rows[i].cumAutoCost.toFixed(2)) : null));
+      const fixedCostData = labels.map((_, i) => (rows[i] ? Number(rows[i].cumFixedCost.toFixed(2)) : null));
+
+      // --- CHART 1: VMs Needed Per Hour ---
+      const ctxVms = document.getElementById('vmsChart').getContext('2d');
+      const vmsDatasets = [
+        {
+          type: 'line',
+          label: 'Fixed VMs',
+          data: fixedVmsData,
+          borderColor: '#ef4444',
+          backgroundColor: 'rgba(239, 68, 68, 0.1)',
+          borderWidth: 2,
+          borderDash: [6, 6],
+          pointRadius: 0,
+          pointHoverRadius: 4,
+          tension: 0,
+          yAxisID: 'y',
+          order: 1
+        },
+        {
+          type: 'line',
+          label: 'Auto-Scaled VMs',
+          data: autoVmsData,
+          borderColor: '#2563eb',
+          backgroundColor: 'rgba(37, 99, 235, 0.15)',
+          borderWidth: 2.5,
+          pointRadius: 3.5,
+          pointBackgroundColor: '#2563eb',
+          pointHoverRadius: 6,
+          fill: true,
+          tension: 0.25,
+          yAxisID: 'y',
+          order: 2
+        }
+      ];
+
+      if (state.showTrafficBars) {
+        vmsDatasets.push({
+          type: 'bar',
+          label: 'Incoming Requests',
+          data: requestsData,
+          backgroundColor: isDark ? 'rgba(99, 102, 241, 0.22)' : 'rgba(99, 102, 241, 0.16)',
+          borderColor: 'rgba(99, 102, 241, 0.4)',
+          borderWidth: 1,
+          borderRadius: 4,
+          yAxisID: 'y1',
+          order: 3
+        });
+      }
+
+      if (vmsChart) {
+        vmsChart.data.labels = labels;
+        vmsChart.data.datasets = vmsDatasets;
+        vmsChart.options.scales.x.ticks.color = tickColor;
+        vmsChart.options.scales.x.grid.color = gridColor;
+        vmsChart.options.scales.y.ticks.color = tickColor;
+        vmsChart.options.scales.y.grid.color = gridColor;
+        vmsChart.options.scales.y1.display = state.showTrafficBars;
+        vmsChart.options.scales.y1.ticks.color = tickColor;
+        vmsChart.options.plugins.legend.labels.color = tickColor;
+        vmsChart.update('none');
+      } else {
+        vmsChart = new Chart(ctxVms, {
+          data: {
+            labels,
+            datasets: vmsDatasets
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: {
+              mode: 'index',
+              intersect: false
+            },
+            plugins: {
+              legend: {
+                position: 'top',
+                labels: {
+                  color: tickColor,
+                  usePointStyle: true,
+                  boxWidth: 8,
+                  font: { family: 'Inter', size: 12 }
+                }
+              },
+              tooltip: {
+                backgroundColor: isDark ? '#0f172a' : '#1e293b',
+                titleFont: { family: 'JetBrains Mono', size: 12 },
+                bodyFont: { family: 'Inter', size: 12 },
+                padding: 10,
+                cornerRadius: 10
+              }
+            },
+            scales: {
+              x: {
+                ticks: { color: tickColor, font: { family: 'JetBrains Mono', size: 11 } },
+                grid: { color: gridColor }
+              },
+              y: {
+                type: 'linear',
+                position: 'left',
+                beginAtZero: true,
+                title: {
+                  display: true,
+                  text: 'Active VMs',
+                  color: tickColor,
+                  font: { family: 'Inter', size: 11, weight: '600' }
+                },
+                ticks: {
+                  color: tickColor,
+                  stepSize: 1,
+                  font: { family: 'JetBrains Mono', size: 11 }
+                },
+                grid: { color: gridColor }
+              },
+              y1: {
+                type: 'linear',
+                position: 'right',
+                display: state.showTrafficBars,
+                beginAtZero: true,
+                title: {
+                  display: true,
+                  text: 'Requests / hr',
+                  color: tickColor,
+                  font: { family: 'Inter', size: 11, weight: '600' }
+                },
+                ticks: {
+                  color: tickColor,
+                  font: { family: 'JetBrains Mono', size: 11 }
+                },
+                grid: { drawOnChartArea: false }
+              }
+            }
+          }
+        });
+      }
+
+      // --- CHART 2: Cumulative Cost Over 24 Hours ($) ---
+      const ctxCost = document.getElementById('costChart').getContext('2d');
+      const costDatasets = [
+        {
+          label: 'Fixed Cost ($)',
+          data: fixedCostData,
+          borderColor: '#ef4444',
+          backgroundColor: 'rgba(239, 68, 68, 0.08)',
+          borderWidth: 2,
+          borderDash: [6, 6],
+          pointRadius: 2,
+          pointHoverRadius: 5,
+          tension: 0.1
+        },
+        {
+          label: 'Auto-Scaled Cost ($)',
+          data: autoCostData,
+          borderColor: '#2563eb',
+          backgroundColor: 'rgba(37, 99, 235, 0.14)',
+          borderWidth: 2.5,
+          pointRadius: 3.5,
+          pointBackgroundColor: '#2563eb',
+          pointHoverRadius: 6,
+          fill: true,
+          tension: 0.25
+        }
+      ];
+
+      if (costChart) {
+        costChart.data.labels = labels;
+        costChart.data.datasets = costDatasets;
+        costChart.options.scales.x.ticks.color = tickColor;
+        costChart.options.scales.x.grid.color = gridColor;
+        costChart.options.scales.y.ticks.color = tickColor;
+        costChart.options.scales.y.grid.color = gridColor;
+        costChart.options.plugins.legend.labels.color = tickColor;
+        costChart.update('none');
+      } else {
+        costChart = new Chart(ctxCost, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: costDatasets
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: {
+              mode: 'index',
+              intersect: false
+            },
+            plugins: {
+              legend: {
+                position: 'top',
+                labels: {
+                  color: tickColor,
+                  usePointStyle: true,
+                  boxWidth: 8,
+                  font: { family: 'Inter', size: 12 }
+                }
+              },
+              tooltip: {
+                backgroundColor: isDark ? '#0f172a' : '#1e293b',
+                titleFont: { family: 'JetBrains Mono', size: 12 },
+                bodyFont: { family: 'Inter', size: 12 },
+                padding: 10,
+                cornerRadius: 10,
+                callbacks: {
+                  label: (ctx) => `${ctx.dataset.label}: $${Number(ctx.parsed.y).toFixed(2)}`
+                }
+              }
+            },
+            scales: {
+              x: {
+                ticks: { color: tickColor, font: { family: 'JetBrains Mono', size: 11 } },
+                grid: { color: gridColor }
+              },
+              y: {
+                beginAtZero: true,
+                title: {
+                  display: true,
+                  text: 'Cumulative Cost ($)',
+                  color: tickColor,
+                  font: { family: 'Inter', size: 11, weight: '600' }
+                },
+                ticks: {
+                  color: tickColor,
+                  font: { family: 'JetBrains Mono', size: 11 },
+                  callback: (value) => `$${value}`
+                },
+                grid: { color: gridColor }
+              }
+            }
+          }
+        });
+      }
+    }
+
+    function renderReportTable() {
+      const tbody = document.getElementById('report-table-body');
+      const tfoot = document.getElementById('report-table-foot');
+
+      // Sort copy of simulation rows
+      const sorted = [...state.simulationRows].sort((a, b) => {
+        const valA = a[state.sortColumn];
+        const valB = b[state.sortColumn];
+        return state.sortAsc ? valA - valB : valB - valA;
+      });
+
+      tbody.innerHTML = sorted.map((r) => {
+        const isThrottled = r.droppedRequests > 0;
+        const utilColor = isThrottled
+          ? 'text-rose-600 dark:text-rose-400 font-bold'
+          : r.utilization >= 85
+            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+            : r.utilization < 40
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-slate-700 dark:text-slate-300';
+
+        const savingsColor = r.hourlySavings > 0
+          ? 'text-emerald-600 dark:text-emerald-400'
+          : r.hourlySavings < 0
+            ? 'text-rose-600 dark:text-rose-400'
+            : 'text-slate-500';
+
+        return `
+          <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors ${r.hour === state.selectedInspectHour ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}">
+            <td class="px-4 py-2.5 font-semibold text-slate-800 dark:text-slate-200">
+              <button data-inspect-hour="${r.hour}" class="inspect-row-btn hover:text-blue-600 dark:hover:text-blue-400 underline decoration-dotted underline-offset-2" title="Inspect VM routing for ${r.hourLabel}">
+                ${r.hourLabel}
+              </button>
+            </td>
+            <td class="px-4 py-2.5 text-right">
+              ${r.requests.toLocaleString()}
+              ${isThrottled ? `<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300">-${r.droppedRequests.toLocaleString()}</span>` : ''}
+            </td>
+            <td class="px-4 py-2.5 text-right font-semibold text-blue-600 dark:text-blue-400">${r.autoVMs}</td>
+            <td class="px-4 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+              <button data-inspect-hour="${r.hour}" class="inspect-row-btn text-left hover:text-blue-600 dark:hover:text-blue-400 transition" title="Click to view VMs in Load Balancer panel">
+                ${r.routingSummary}
+              </button>
+            </td>
+            <td class="px-4 py-2.5 text-right text-slate-500 dark:text-slate-400">${r.fixedVMs}</td>
+            <td class="px-4 py-2.5 text-right ${utilColor}">${r.utilization.toFixed(1)}%</td>
+            <td class="px-4 py-2.5 text-right text-slate-800 dark:text-slate-200">$${r.hourlyAutoCost.toFixed(2)}</td>
+            <td class="px-4 py-2.5 text-right text-slate-500 dark:text-slate-400">$${r.hourlyFixedCost.toFixed(2)}</td>
+            <td class="px-4 py-2.5 text-right font-semibold ${savingsColor}">
+              ${r.hourlySavings >= 0 ? '+' : '-'}$${Math.abs(r.hourlySavings).toFixed(2)}
+            </td>
+            <td class="px-4 py-2.5 text-right font-semibold text-blue-600 dark:text-blue-400">$${r.cumAutoCost.toFixed(2)}</td>
+            <td class="px-4 py-2.5 text-right text-slate-600 dark:text-slate-400">$${r.cumFixedCost.toFixed(2)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      // Allow clicking any row's hour or routing summary to jump the Load Balancer visualizer to that hour
+      tbody.querySelectorAll('.inspect-row-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.selectedInspectHour = parseInt(btn.dataset.inspectHour, 10);
+          state.traceLogs = [];
+          renderLoadBalancerVisualizer();
+          renderReportTable();
+          document.getElementById('vm-nodes-grid').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      });
+
+      const s = state.summary;
+      const avgUtil = s.totalAutoVmHours > 0
+        ? (s.totalRequests / (s.totalAutoVmHours * state.requestsPerVm)) * 100
+        : 0;
+
+      tfoot.innerHTML = `
+        <tr>
+          <td class="px-4 py-3 text-slate-900 dark:text-white">TOTAL (${s.activeHours}h)</td>
+          <td class="px-4 py-3 text-right text-slate-900 dark:text-white">${s.totalRequests.toLocaleString()}</td>
+          <td class="px-4 py-3 text-right text-blue-600 dark:text-blue-400">${s.totalAutoVmHours} VM-h</td>
+          <td class="px-4 py-3 text-slate-500 dark:text-slate-400 font-normal">${state.lbStrategy === 'bin_packing' ? 'Bin-Packing Fill' : 'Round-Robin Split'}</td>
+          <td class="px-4 py-3 text-right text-slate-600 dark:text-slate-300">${s.totalFixedVmHours} VM-h</td>
+          <td class="px-4 py-3 text-right text-slate-700 dark:text-slate-200">${avgUtil.toFixed(1)}% avg</td>
+          <td class="px-4 py-3 text-right text-slate-900 dark:text-white">$${s.totalAutoCost.toFixed(2)}</td>
+          <td class="px-4 py-3 text-right text-slate-600 dark:text-slate-300">$${s.totalFixedCost.toFixed(2)}</td>
+          <td class="px-4 py-3 text-right ${s.totalSavings >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}">
+            ${s.totalSavings >= 0 ? '+' : '-'}$${Math.abs(s.totalSavings).toFixed(2)}
+          </td>
+          <td class="px-4 py-3 text-right text-blue-600 dark:text-blue-400">$${s.totalAutoCost.toFixed(2)}</td>
+          <td class="px-4 py-3 text-right text-slate-600 dark:text-slate-300">$${s.totalFixedCost.toFixed(2)}</td>
+        </tr>
+      `;
+    }
+
+    function refreshAll(rebuildInputs = true) {
+      runSimulation();
+      updateKPIs();
+      if (rebuildInputs) {
+        renderHourlyInputsGrid();
+      } else {
+        // Update just the tiny VM count badges inside the input grid
+        state.hourlyRequests.forEach((val, h) => {
+          const label = document.querySelector(`label[for="req-hour-${h}"] span:last-child`);
+          if (label) {
+            let needed = Math.max(state.minVms, Math.ceil(val / state.requestsPerVm));
+            if (state.enableMaxVms) needed = Math.min(state.maxVms, needed);
+            label.textContent = `${needed}v`;
+          }
+        });
+      }
+      renderLoadBalancerVisualizer();
+      renderCharts();
+      renderReportTable();
+    }
+
+    // =========================================================================
+    // 5. TOAST NOTIFICATIONS & CLIPBOARD / EXPORT HELPERS
+    // =========================================================================
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const colors = type === 'success'
+        ? 'bg-emerald-600 text-white'
+        : type === 'error'
+          ? 'bg-rose-600 text-white'
+          : 'bg-slate-900 dark:bg-slate-800 text-white border border-slate-700';
+
+      toast.className = `${colors} px-4 py-2.5 rounded-xl shadow-lg text-xs font-medium flex items-center gap-2 transition-all duration-300 transform translate-y-2 opacity-0 pointer-events-auto`;
+      toast.textContent = message;
+      container.appendChild(toast);
+
+      requestAnimationFrame(() => {
+        toast.classList.remove('translate-y-2', 'opacity-0');
+      });
+
+      setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(() => toast.remove(), 300);
+      }, 3000);
+    }
+
+    function downloadCSVReport() {
+      const headers = [
+        'Hour',
+        'Incoming_Requests',
+        'Auto_Scaled_VMs',
+        'VM_Routing_Distribution',
+        'Fixed_VMs',
+        'Utilization_Pct',
+        'Hourly_Auto_Cost_USD',
+        'Hourly_Fixed_Cost_USD',
+        'Hourly_Savings_USD',
+        'Cumulative_Auto_Cost_USD',
+        'Cumulative_Fixed_Cost_USD'
+      ];
+
+      const lines = [headers.join(',')];
+      state.simulationRows.forEach((r) => {
+        lines.push([
+          r.hourLabel,
+          r.requests,
+          r.autoVMs,
+          `"${r.routingSummary}"`,
+          r.fixedVMs,
+          r.utilization.toFixed(2),
+          r.hourlyAutoCost.toFixed(4),
+          r.hourlyFixedCost.toFixed(4),
+          r.hourlySavings.toFixed(4),
+          r.cumAutoCost.toFixed(4),
+          r.cumFixedCost.toFixed(4)
+        ].join(','));
+      });
+
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `autoscaling_report_${new Date().toISOString().slice(0, 10)}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast('Hourly CSV report downloaded!', 'success');
+    }
+
+    function copyJSONSummary() {
+      const payload = {
+        configuration: {
+          requests_per_vm: state.requestsPerVm,
+          vm_price_per_hour: state.vmPricePerHour,
+          min_vms: state.minVms,
+          max_vms_cap: state.enableMaxVms ? state.maxVms : null,
+          fixed_baseline_mode: state.fixedBaselineMode
+        },
+        summary: {
+          fixed_vms_per_hour: state.summary.fixedVmCount,
+          total_fixed_cost_usd: Number(state.summary.totalFixedCost.toFixed(2)),
+          total_auto_scaled_cost_usd: Number(state.summary.totalAutoCost.toFixed(2)),
+          total_savings_usd: Number(state.summary.totalSavings.toFixed(2)),
+          savings_percentage: Number(state.summary.savingsPct.toFixed(2))
+        },
+        hourly_breakdown: state.simulationRows.map((r) => ({
+          hour: r.hourLabel,
+          requests: r.requests,
+          auto_vms: r.autoVMs,
+          fixed_vms: r.fixedVMs,
+          utilization_pct: Number(r.utilization.toFixed(1)),
+          hourly_auto_cost: Number(r.hourlyAutoCost.toFixed(2)),
+          hourly_fixed_cost: Number(r.hourlyFixedCost.toFixed(2)),
+          cumulative_auto_cost: Number(r.cumAutoCost.toFixed(2)),
+          cumulative_fixed_cost: Number(r.cumFixedCost.toFixed(2))
+        }))
+      };
+
+      const text = JSON.stringify(payload, null, 2);
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        showToast('JSON summary & hourly report copied to clipboard!', 'success');
+      } catch (err) {
+        showToast('Failed to copy report to clipboard.', 'error');
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // =========================================================================
+    // 6. PLAYBACK & INTERACTIVE EVENT BINDINGS
+    // =========================================================================
+    function stopPlayback() {
+      if (state.playTimer) {
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+      }
+      state.isPlaying = false;
+      document.getElementById('label-play').textContent = 'Play 24h';
+      document.getElementById('icon-play').innerHTML =
+        '<path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/>';
+    }
+
+    function updateSimStatusBanner() {
+      const bar = document.getElementById('sim-status-bar');
+      if (state.visibleHours < 24 || state.isPlaying) {
+        bar.classList.remove('hidden');
+        const idx = Math.max(0, state.visibleHours - 1);
+        const row = state.simulationRows[idx];
+        document.getElementById('sim-current-hour-label').textContent = formatHour(idx);
+        if (row) {
+          document.getElementById('sim-step-details').textContent =
+            `(${row.requests.toLocaleString()} reqs → ${row.autoVMs} Auto VMs vs ${row.fixedVMs} Fixed VMs)`;
+        }
+        const pct = (state.visibleHours / 24) * 100;
+        document.getElementById('sim-progress-bar').style.width = `${pct}%`;
+        document.getElementById('sim-progress-text').textContent = `${state.visibleHours}/24h`;
+      } else {
+        bar.classList.add('hidden');
+      }
+    }
+
+    function startPlayback() {
+      if (state.isPlaying) {
+        stopPlayback();
+        return;
+      }
+
+      if (state.visibleHours >= 24) {
+        state.visibleHours = 1;
+      }
+
+      state.isPlaying = true;
+      state.selectedInspectHour = state.visibleHours - 1;
+      document.getElementById('label-play').textContent = 'Pause';
+      document.getElementById('icon-play').innerHTML =
+        '<path d="M5.75 3a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75A.75.75 0 007.25 3h-1.5zm7 0a.75.75 0 00-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75V3.75a.75.75 0 00-.75-.75h-1.5z"/>';
+
+      refreshAll(true);
+      updateSimStatusBanner();
+
+      const speedMs = parseInt(document.getElementById('sim-speed').value, 10) || 300;
+      state.playTimer = setInterval(() => {
+        if (state.visibleHours < 24) {
+          state.visibleHours += 1;
+          state.selectedInspectHour = state.visibleHours - 1;
+          refreshAll(true);
+          updateSimStatusBanner();
+        } else {
+          stopPlayback();
+          refreshAll(true);
+          updateSimStatusBanner();
+          showToast('24-hour auto-scaling simulation complete!', 'success');
+        }
+      }, speedMs);
+    }
+
+    function clearActivePresetHighlight() {
+      document.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.className =
+          'preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition';
+      });
+    }
+
+    function setActivePresetHighlight(presetKey) {
+      clearActivePresetHighlight();
+      const target = document.querySelector(`.preset-btn[data-preset="${presetKey}"]`);
+      if (target) {
+        target.className =
+          'preset-btn px-2.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white shadow-sm transition';
+      }
+    }
+
+    function bindEvents() {
+      // Sync Slider <-> Number Input Helper
+      function bindParamPair(sliderId, inputId, stateKey, isFloat = false) {
+        const slider = document.getElementById(sliderId);
+        const input = document.getElementById(inputId);
+
+        slider.addEventListener('input', () => {
+          const val = isFloat ? parseFloat(slider.value) : parseInt(slider.value, 10);
+          input.value = val;
+          state[stateKey] = val;
+          refreshAll(false);
+        });
+
+        input.addEventListener('change', () => {
+          let val = isFloat ? parseFloat(input.value) : parseInt(input.value, 10);
+          if (isNaN(val)) val = isFloat ? 0.08 : 1;
+          val = Math.max(parseFloat(input.min), val);
+          input.value = val;
+          slider.value = Math.min(parseFloat(slider.max), val);
+          state[stateKey] = val;
+          refreshAll(false);
+        });
+      }
+
+      bindParamPair('slider-req-per-vm', 'input-req-per-vm', 'requestsPerVm', false);
+      bindParamPair('slider-vm-price', 'input-vm-price', 'vmPricePerHour', true);
+      bindParamPair('slider-min-vms', 'input-min-vms', 'minVms', false);
+      bindParamPair('slider-max-vms', 'input-max-vms', 'maxVms', false);
+
+      // Max VMs Cap Toggle
+      document.getElementById('toggle-max-vms').addEventListener('change', (e) => {
+        state.enableMaxVms = e.target.checked;
+        const box = document.getElementById('max-vms-controls');
+        const status = document.getElementById('max-vms-status');
+        if (state.enableMaxVms) {
+          box.classList.remove('hidden');
+          status.textContent = `Capped at ${state.maxVms}`;
+        } else {
+          box.classList.add('hidden');
+          status.textContent = 'Unlimited';
+        }
+        refreshAll(false);
+      });
+
+      document.getElementById('input-max-vms').addEventListener('change', () => {
+        if (state.enableMaxVms) {
+          document.getElementById('max-vms-status').textContent = `Capped at ${state.maxVms}`;
+        }
+      });
+      document.getElementById('slider-max-vms').addEventListener('input', () => {
+        if (state.enableMaxVms) {
+          document.getElementById('max-vms-status').textContent = `Capped at ${state.maxVms}`;
+        }
+      });
+
+      // Fixed Baseline Mode
+      document.getElementById('fixed-baseline-mode').addEventListener('change', (e) => {
+        state.fixedBaselineMode = e.target.value;
+        const manualBox = document.getElementById('manual-fixed-controls');
+        if (state.fixedBaselineMode === 'manual') {
+          manualBox.classList.remove('hidden');
+          document.getElementById('input-manual-fixed').value = state.summary.fixedVmCount || 15;
+          state.manualFixedVms = parseInt(document.getElementById('input-manual-fixed').value, 10);
+        } else {
+          manualBox.classList.add('hidden');
+        }
+        refreshAll(false);
+      });
+
+      document.getElementById('input-manual-fixed').addEventListener('change', (e) => {
+        state.manualFixedVms = Math.max(1, parseInt(e.target.value, 10) || 1);
+        e.target.value = state.manualFixedVms;
+        refreshAll(false);
+      });
+
+      // Traffic Presets
+      document.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = btn.dataset.preset;
+          if (preset === 'random') {
+            state.hourlyRequests = Array.from({ length: 24 }, (_, h) => {
+              const diurnal = Math.sin((h / 24) * Math.PI) * 9000;
+              const noise = Math.floor(Math.random() * 5500) + 500;
+              return Math.round((diurnal + noise) / 50) * 50;
+            });
+          } else if (TRAFFIC_PRESETS[preset]) {
+            state.hourlyRequests = [...TRAFFIC_PRESETS[preset]];
+          }
+          setActivePresetHighlight(preset);
+          refreshAll(true);
+          showToast(`Loaded "${btn.textContent.trim()}" traffic profile`);
+        });
+      });
+
+      // Quick Traffic Surge Multipliers
+      document.getElementById('scale-up-btn').addEventListener('click', () => {
+        state.hourlyRequests = state.hourlyRequests.map((v) => Math.round(v * 1.25));
+        clearActivePresetHighlight();
+        refreshAll(true);
+        showToast('Scaled hourly traffic +25%');
+      });
+
+      document.getElementById('scale-down-btn').addEventListener('click', () => {
+        state.hourlyRequests = state.hourlyRequests.map((v) => Math.max(0, Math.round(v * 0.75)));
+        clearActivePresetHighlight();
+        refreshAll(true);
+        showToast('Scaled hourly traffic -25%');
+      });
+
+      document.getElementById('spike-inject-btn').addEventListener('click', () => {
+        const spikeHour = Math.floor(Math.random() * 24);
+        state.hourlyRequests[spikeHour] += 12000;
+        clearActivePresetHighlight();
+        refreshAll(true);
+        showToast(`Injected +12,000 request spike at ${formatHour(spikeHour)}!`);
+      });
+
+      // Toggle Traffic Bars on Chart 1
+      document.getElementById('toggle-traffic-bars').addEventListener('change', (e) => {
+        state.showTrafficBars = e.target.checked;
+        renderCharts();
+      });
+
+      // Playback Controls
+      document.getElementById('btn-play-sim').addEventListener('click', startPlayback);
+
+      document.getElementById('btn-full-sim').addEventListener('click', () => {
+        stopPlayback();
+        state.visibleHours = 24;
+        refreshAll(true);
+        updateSimStatusBanner();
+      });
+
+      document.getElementById('sim-speed').addEventListener('change', () => {
+        if (state.isPlaying) {
+          stopPlayback();
+          startPlayback();
+        }
+      });
+
+      // Reset All
+      document.getElementById('btn-reset-all').addEventListener('click', () => {
+        stopPlayback();
+        state.requestsPerVm = 1000;
+        state.vmPricePerHour = 0.08;
+        state.minVms = 1;
+        state.enableMaxVms = false;
+        state.maxVms = 12;
+        state.fixedBaselineMode = 'peak';
+        state.hourlyRequests = [...DEFAULT_HOURLY_REQUESTS];
+        state.visibleHours = 24;
+
+        document.getElementById('input-req-per-vm').value = 1000;
+        document.getElementById('slider-req-per-vm').value = 1000;
+        document.getElementById('input-vm-price').value = 0.08;
+        document.getElementById('slider-vm-price').value = 0.08;
+        document.getElementById('input-min-vms').value = 1;
+        document.getElementById('slider-min-vms').value = 1;
+        document.getElementById('toggle-max-vms').checked = false;
+        document.getElementById('max-vms-controls').classList.add('hidden');
+        document.getElementById('max-vms-status').textContent = 'Unlimited';
+        document.getElementById('fixed-baseline-mode').value = 'peak';
+        document.getElementById('manual-fixed-controls').classList.add('hidden');
+
+        setActivePresetHighlight('default');
+        refreshAll(true);
+        updateSimStatusBanner();
+        showToast('Reset parameters to Python script defaults');
+      });
+
+      // Bulk Paste Modal
+      const modal = document.getElementById('bulk-modal');
+      document.getElementById('open-bulk-modal-btn').addEventListener('click', () => {
+        document.getElementById('bulk-textarea').value = JSON.stringify(state.hourlyRequests);
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      });
+
+      const closeModal = () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      };
+
+      document.getElementById('close-modal-btn').addEventListener('click', closeModal);
+      document.getElementById('cancel-bulk-btn').addEventListener('click', closeModal);
+
+      document.getElementById('apply-bulk-btn').addEventListener('click', () => {
+        const raw = document.getElementById('bulk-textarea').value;
+        const numbers = raw
+          .replace(/[\[\]]/g, '')
+          .split(/[\s,;]+/)
+          .map((token) => Number(token.trim()))
+          .filter((n) => !Number.isNaN(n) && n >= 0);
+
+        if (numbers.length === 0) {
+          showToast('Please enter at least one valid non-negative number.', 'error');
+          return;
+        }
+
+        const next24 = Array.from({ length: 24 }, (_, i) =>
+          i < numbers.length ? Math.round(numbers[i]) : 0
+        );
+
+        state.hourlyRequests = next24;
+        clearActivePresetHighlight();
+        refreshAll(true);
+        closeModal();
+        showToast(`Imported ${Math.min(24, numbers.length)} hourly traffic values!`, 'success');
+      });
+
+      // Table Column Sorting
+      document.querySelectorAll('.sort-header').forEach((th) => {
+        th.addEventListener('click', () => {
+          const col = th.dataset.sort;
+          if (state.sortColumn === col) {
+            state.sortAsc = !state.sortAsc;
+          } else {
+            state.sortColumn = col;
+            state.sortAsc = col === 'hour';
+          }
+
+          document.querySelectorAll('.sort-indicator').forEach((el) => (el.textContent = ''));
+          th.querySelector('.sort-indicator').textContent = state.sortAsc ? '↑' : '↓';
+          renderReportTable();
+        });
+      });
+
+      // Export Report Actions
+      document.getElementById('btn-download-csv').addEventListener('click', downloadCSVReport);
+      document.getElementById('btn-copy-summary').addEventListener('click', copyJSONSummary);
+
+      // Theme Toggle
+      document.getElementById('theme-toggle').addEventListener('click', () => {
+        document.documentElement.classList.toggle('dark');
+        renderCharts();
+      });
+
+      // Load Balancer & VM Routing Visualizer Event Bindings
+      document.getElementById('lb-strategy-select').addEventListener('change', (e) => {
+        state.lbStrategy = e.target.value;
+        state.traceLogs = [];
+        refreshAll(false);
+      });
+
+      document.getElementById('toggle-standby-vms').addEventListener('change', (e) => {
+        state.showStandbyVms = e.target.checked;
+        renderLoadBalancerVisualizer();
+      });
+
+      document.getElementById('lb-hour-select').addEventListener('change', (e) => {
+        state.selectedInspectHour = parseInt(e.target.value, 10) || 0;
+        state.traceLogs = [];
+        renderLoadBalancerVisualizer();
+        renderReportTable();
+      });
+
+      document.getElementById('lb-hour-slider').addEventListener('input', (e) => {
+        state.selectedInspectHour = parseInt(e.target.value, 10) || 0;
+        state.traceLogs = [];
+        renderLoadBalancerVisualizer();
+        renderReportTable();
+      });
+
+      document.getElementById('lb-prev-hour').addEventListener('click', () => {
+        const maxIdx = Math.max(0, state.simulationRows.length - 1);
+        state.selectedInspectHour = state.selectedInspectHour > 0 ? state.selectedInspectHour - 1 : maxIdx;
+        state.traceLogs = [];
+        renderLoadBalancerVisualizer();
+        renderReportTable();
+      });
+
+      document.getElementById('lb-next-hour').addEventListener('click', () => {
+        const maxIdx = Math.max(0, state.simulationRows.length - 1);
+        state.selectedInspectHour = state.selectedInspectHour < maxIdx ? state.selectedInspectHour + 1 : 0;
+        state.traceLogs = [];
+        renderLoadBalancerVisualizer();
+        renderReportTable();
+      });
+
+      document.getElementById('btn-send-test-req').addEventListener('click', () => {
+        dispatchLiveTestRequests(1);
+      });
+
+      document.getElementById('btn-burst-test-req').addEventListener('click', () => {
+        dispatchLiveTestRequests(100);
+      });
+
+      document.getElementById('btn-clear-trace').addEventListener('click', () => {
+        state.traceLogs = [];
+        renderTraceLog();
+      });
+    }
+
+    // =========================================================================
+    // 7. INITIALIZE APP
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      bindEvents();
+      refreshAll(true);
+    });
+  </script>
+</body>
+</html>
